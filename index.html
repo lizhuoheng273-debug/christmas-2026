@@ -182,7 +182,17 @@ main > canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 }
 #bar button:hover{border-color:var(--gold);background:#12294a99;transform:scale(1.04)}
 #bar svg{width:17px;height:17px}
-body.fireworks-active #bar{opacity:0;pointer-events:none}
+#bgmBtn svg{width:18px;height:18px}
+#bgmBtn .mute-slash{transition:opacity .25s ease}
+#bgmBtn.playing .mute-slash{opacity:0}
+#bgmBtn.playing{
+  border-color:rgba(255,223,153,.78);
+  box-shadow:0 0 16px rgba(255,212,120,.32);
+}
+#bgmBtn.playing svg{animation:musicPulse 2.4s ease-in-out infinite}
+@keyframes musicPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
+body.fireworks-active #bar{opacity:1;pointer-events:auto}
+body.fireworks-active #play{opacity:0;pointer-events:none;width:0;padding:0;border:0;overflow:hidden}
 
 /* Return to Christmas Tree button during persistent fireworks finale */
 #returnTree{
@@ -751,6 +761,14 @@ dialog .copy{
   <div id="drag"><svg viewBox="0 0 36 14" fill="none" stroke="currentColor" stroke-width="1.35"><path d="M6 2L1 7l5 5M30 2l5 5-5 5M1 7h34"/></svg>拖动旋转</div>
 
   <div id="bar">
+    <button id="bgmBtn" aria-label="开启圣诞音乐" aria-pressed="false" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 18V6l11-2v12"/>
+        <circle cx="6.5" cy="18" r="2.5"/>
+        <circle cx="17.5" cy="16" r="2.5"/>
+        <path class="mute-slash" d="M3 3l18 18"/>
+      </svg>
+    </button>
     <button id="play" aria-label="暂停旋转" type="button"><svg viewBox="0 0 20 20" fill="currentColor"><path id="icon"/></svg></button>
   </div>
 </main>
@@ -2266,6 +2284,7 @@ function drawGiftBeacons(c, show) {
 /* ================= Gift Unbox Animation ================= */
 function unwrap(i) {
   if (opening || modal.open || grandFire.active) return;
+  bgm.chimeUnbox();
   if (reduced) { readGift(i); return; }
   goal = null; velocity = 0;
   opening = { ...views[i], elapsed: 0, start: performance.now() };
@@ -2667,6 +2686,7 @@ function returnToTree() {
 returnTreeBtn.onclick = returnToTree;
 
 function triggerTextBurst() {
+  bgm.chimeBurst();
   const rk = grandFire.rocket;
   const maxW = compact ? W * 0.88 : min(W * 0.66, 760);
   const maxH = compact ? H * 0.44 : min(H * 0.50, 420);
@@ -3190,6 +3210,274 @@ function tick(t) {
   stepFuse(dt);
   draw(dt);
 }
+
+/* ================= Warm Swiss Music-Box & Celesta Christmas BGM Engine ================= */
+const bgmBtn = $('bgmBtn');
+const bgm = (() => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  let ac = null, master = null, dryBus = null, wetBus = null;
+  let playingBGM = false, userMuted = false, scheduler = 0;
+  let stepIdx = 0, nextTime = 0;
+
+  const m2f = m => 440 * pow(2, (m - 69) / 12);
+
+  // Classic Christmas Medley in G Major:
+  // 1) We Wish You a Merry Christmas  2) Jingle Bells (又到圣诞)  3) Silent Night (平安夜)
+  // Each event: [melodyMidi (0=rest), beats, beatSec, chordMidiArray (optional)]
+  const seq = [];
+  function pushSong(beatSec, items) {
+    for (const [m, dur, ch] of items) seq.push({ m, sec: dur * beatSec, ch: ch || null });
+  }
+
+  // 1. We Wish You a Merry Christmas (3/4, warm festive opening)
+  pushSong(0.44, [
+    [74, 1, [55, 59, 62]],
+    [79, 1, [43, 55, 59, 62]], [79, 0.5], [81, 0.5], [79, 0.5], [78, 0.5],
+    [76, 1, [48, 55, 60, 64]], [76, 1], [76, 1],
+    [81, 1, [45, 55, 57, 61]], [81, 0.5], [83, 0.5], [81, 0.5], [79, 0.5],
+    [78, 1, [50, 54, 57, 62]], [74, 1], [74, 1],
+    [83, 1, [47, 54, 57, 63]], [83, 0.5], [84, 0.5], [83, 0.5], [81, 0.5],
+    [79, 1, [40, 52, 55, 59]], [76, 1], [74, 0.5], [74, 0.5],
+    [76, 1, [48, 52, 55, 60]], [81, 1, [45, 52, 57]], [78, 1, [50, 54, 57, 60]],
+    [79, 2.5, [43, 55, 59, 62]], [0, 1.0]
+  ]);
+
+  // 2. Jingle Bells / 又到圣诞 (4/4, joyful chorus in G Major)
+  pushSong(0.37, [
+    [71 + 12, 1, [43, 55, 59, 62]], [83, 1], [83, 2, [55, 59, 62]],
+    [83, 1, [43, 55, 59, 62]], [83, 1], [83, 2, [55, 59, 62]],
+    [83, 1, [43, 55, 59]], [86, 1], [79, 1.5, [55, 59, 62]], [81, 0.5],
+    [83, 3.5, [43, 55, 59, 62]], [0, 0.5],
+    [84, 1, [48, 55, 60, 64]], [84, 1], [84, 1.5, [55, 60, 64]], [84, 0.5],
+    [84, 1, [43, 55, 59, 62]], [83, 1], [83, 1], [83, 0.5], [83, 0.5],
+    [83, 1, [45, 55, 57, 61]], [81, 1], [81, 1], [83, 1],
+    [81, 2, [50, 54, 57, 60]], [86, 2, [50, 57, 60]],
+    [83, 1, [43, 55, 59, 62]], [83, 1], [83, 2, [55, 59, 62]],
+    [83, 1, [43, 55, 59, 62]], [83, 1], [83, 2, [55, 59, 62]],
+    [83, 1, [43, 55, 59]], [86, 1], [79, 1.5, [55, 59, 62]], [81, 0.5],
+    [83, 3.5, [43, 55, 59, 62]], [0, 0.5],
+    [84, 1, [48, 55, 60, 64]], [84, 1], [84, 1.5, [55, 60, 64]], [84, 0.5],
+    [84, 1, [43, 55, 59, 62]], [83, 1], [83, 1], [83, 0.5], [83, 0.5],
+    [86, 1, [50, 54, 57, 60]], [86, 1], [84, 1], [81, 1],
+    [79, 3.5, [43, 55, 59, 62]], [0, 1.5]
+  ]);
+
+  // 3. Silent Night / 平安夜 (6/8, tender starry night lullaby in G Major)
+  pushSong(0.45, [
+    [74, 1.5, [43, 50, 55, 59]], [76, 0.5], [74, 1], [71, 3, [55, 59, 62]],
+    [74, 1.5, [43, 50, 55, 59]], [76, 0.5], [74, 1], [71, 3, [55, 59, 62]],
+    [81, 2, [50, 54, 57, 60]], [81, 1], [78, 3, [50, 57, 60]],
+    [79, 2, [43, 50, 55, 59]], [79, 1], [74, 3, [55, 59, 62]],
+    [76, 2, [48, 52, 55, 60]], [76, 1], [79, 1.5], [78, 0.5], [76, 1],
+    [74, 1.5, [43, 50, 55, 59]], [76, 0.5], [74, 1], [71, 3, [55, 59, 62]],
+    [76, 2, [48, 52, 55, 60]], [76, 1], [79, 1.5], [78, 0.5], [76, 1],
+    [74, 1.5, [43, 50, 55, 59]], [76, 0.5], [74, 1], [71, 3, [55, 59, 62]],
+    [81, 2, [50, 54, 57, 60]], [81, 1], [84, 1.5], [81, 0.5], [78, 1],
+    [79, 3, [43, 55, 59, 62]], [83, 3, [43, 55, 59, 62]],
+    [79, 1, [43, 50, 55]], [74, 1], [71, 1], [74, 1.5, [50, 54, 57, 60]], [72, 0.5], [69, 1],
+    [67, 4.0, [43, 50, 55, 59]], [0, 1.8]
+  ]);
+
+  function ensureGraph() {
+    if (ac || !AC) return !!ac;
+    ac = new AC();
+    master = ac.createGain();
+    master.gain.value = 0.0001;
+    master.connect(ac.destination);
+
+    dryBus = ac.createGain();
+    dryBus.gain.value = 0.72;
+    dryBus.connect(master);
+
+    // Warm winter-room stereo impulse reverb
+    const len = floor(ac.sampleRate * 2.1);
+    const ir = ac.createBuffer(2, len, ac.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        const env = pow(1 - i / len, 2.8);
+        d[i] = (random() * 2 - 1) * env * 0.45;
+      }
+    }
+    const conv = ac.createConvolver();
+    conv.buffer = ir;
+    const lp = ac.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2600;
+    wetBus = ac.createGain();
+    wetBus.gain.value = 0.34;
+    wetBus.connect(conv);
+    conv.connect(lp);
+    lp.connect(master);
+    return true;
+  }
+
+  function playMusicBoxNote(midi, at, dur, vol = 0.19) {
+    if (!ac || midi <= 0) return;
+    const f = m2f(midi);
+    const decay = min(2.4, max(0.85, dur * 1.45));
+
+    // Fundamental crystal bell tone
+    const o1 = ac.createOscillator();
+    const g1 = ac.createGain();
+    o1.type = 'sine';
+    o1.frequency.setValueAtTime(f, at);
+    g1.gain.setValueAtTime(0.0001, at);
+    g1.gain.linearRampToValueAtTime(vol, at + 0.009);
+    g1.gain.exponentialRampToValueAtTime(0.0001, at + decay);
+    o1.connect(g1);
+    g1.connect(dryBus);
+    g1.connect(wetBus);
+    o1.start(at);
+    o1.stop(at + decay + 0.05);
+
+    // Delicate 2nd harmonic music-box tine shimmer
+    const o2 = ac.createOscillator();
+    const g2 = ac.createGain();
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(f * 2, at);
+    g2.gain.setValueAtTime(0.0001, at);
+    g2.gain.linearRampToValueAtTime(vol * 0.22, at + 0.006);
+    g2.gain.exponentialRampToValueAtTime(0.0001, at + decay * 0.42);
+    o2.connect(g2);
+    g2.connect(dryBus);
+    g2.connect(wetBus);
+    o2.start(at);
+    o2.stop(at + decay * 0.45 + 0.04);
+
+    // Gentle celesta hammer ping
+    const o3 = ac.createOscillator();
+    const g3 = ac.createGain();
+    o3.type = 'triangle';
+    o3.frequency.setValueAtTime(f * 3, at);
+    g3.gain.setValueAtTime(0.0001, at);
+    g3.gain.linearRampToValueAtTime(vol * 0.045, at + 0.003);
+    g3.gain.exponentialRampToValueAtTime(0.0001, at + 0.065);
+    o3.connect(g3);
+    g3.connect(dryBus);
+    o3.start(at);
+    o3.stop(at + 0.08);
+  }
+
+  function playWarmChord(notes, at, dur) {
+    if (!ac || !notes) return;
+    notes.forEach((m, idx) => {
+      const t0 = at + idx * 0.055; // Gentle harp-like rolled arpeggio
+      const f = m2f(m);
+      const o = ac.createOscillator();
+      const lp = ac.createBiquadFilter();
+      const g = ac.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(f, t0);
+      lp.type = 'lowpass';
+      lp.frequency.value = 920;
+      const tail = min(2.6, max(1.1, dur * 1.6));
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.078 : 0.052, t0 + 0.035);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + tail);
+      o.connect(lp);
+      lp.connect(g);
+      g.connect(dryBus);
+      g.connect(wetBus);
+      o.start(t0);
+      o.stop(t0 + tail + 0.06);
+    });
+  }
+
+  function pump() {
+    if (!playingBGM || !ac || ac.state !== 'running') return;
+    while (nextTime < ac.currentTime + 0.35) {
+      const ev = seq[stepIdx];
+      if (ev.m) playMusicBoxNote(ev.m, nextTime, ev.sec, 0.21);
+      if (ev.ch) playWarmChord(ev.ch, nextTime, ev.sec);
+      nextTime += ev.sec;
+      stepIdx = (stepIdx + 1) % seq.length;
+    }
+  }
+
+  function syncUI() {
+    const on = playingBGM && ac && ac.state === 'running';
+    bgmBtn.classList.toggle('playing', !!on);
+    bgmBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    bgmBtn.setAttribute('aria-label', on ? '关闭圣诞音乐' : '开启圣诞音乐');
+  }
+
+  function start(fromGesture = false) {
+    if (!ensureGraph()) return;
+    if (userMuted && !fromGesture) return;
+    const resumeDone = () => {
+      if (!ac || ac.state !== 'running') { syncUI(); return; }
+      playingBGM = true;
+      userMuted = false;
+      nextTime = max(nextTime, ac.currentTime + 0.05);
+      master.gain.cancelScheduledValues(ac.currentTime);
+      master.gain.setValueAtTime(max(0.0001, master.gain.value), ac.currentTime);
+      master.gain.linearRampToValueAtTime(0.62, ac.currentTime + 0.75);
+      clearInterval(scheduler);
+      scheduler = setInterval(pump, 90);
+      pump();
+      syncUI();
+    };
+    if (ac.state === 'suspended') {
+      ac.resume().then(resumeDone).catch(() => syncUI());
+    } else {
+      resumeDone();
+    }
+  }
+
+  function stop(manual = false) {
+    if (manual) userMuted = true;
+    playingBGM = false;
+    clearInterval(scheduler);
+    if (ac && master) {
+      const now = ac.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(master.gain.value, now);
+      master.gain.linearRampToValueAtTime(0.0001, now + 0.28);
+    }
+    syncUI();
+  }
+
+  function toggle() {
+    if (playingBGM && ac && ac.state === 'running') stop(true);
+    else { userMuted = false; start(true); }
+  }
+
+  // Subtle celebratory chimes synchronized with gift unboxing & grand firework burst
+  function chimeUnbox() {
+    if (!playingBGM || !ac || ac.state !== 'running') return;
+    const now = ac.currentTime + 0.02;
+    [79, 83, 86, 91].forEach((m, i) => playMusicBoxNote(m, now + i * 0.075, 0.7, 0.11));
+  }
+  function chimeBurst() {
+    if (!playingBGM || !ac || ac.state !== 'running') return;
+    const now = ac.currentTime + 0.02;
+    [79, 83, 86, 90, 91, 95].forEach((m, i) => playMusicBoxNote(m, now + i * 0.05, 1.3, 0.10));
+  }
+
+  bgmBtn.onclick = e => { e.stopPropagation(); toggle(); };
+
+  // Gentle auto-unlock on the user's very first interaction anywhere on the page (mobile & desktop friendly!)
+  function unlockOnce(e) {
+    if (e.target && e.target.closest && e.target.closest('#bgmBtn')) return;
+    if (!userMuted && !playingBGM) start(false);
+    window.removeEventListener('pointerdown', unlockOnce, true);
+    window.removeEventListener('keydown', unlockOnce, true);
+  }
+  window.addEventListener('pointerdown', unlockOnce, true);
+  window.addEventListener('keydown', unlockOnce, true);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (playingBGM) stop(false);
+    } else if (!userMuted && ac) {
+      start(false);
+    }
+  });
+
+  syncUI();
+  return { start, stop, toggle, chimeUnbox, chimeBurst };
+})();
 
 stage.addEventListener('webglcontextlost', e => e.preventDefault());
 stage.addEventListener('webglcontextrestored', () => { stampKey = ''; init(); build(); resize(); });
